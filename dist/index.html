@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Super Mario ThreeJS - A beautiful 3D platformer with dash/slide mechanics, environmental particles, enemies, coins, power-ups, and classic gameplay" />
+    <title>Super Mario ThreeJS</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+    <script type="module" crossorigin src="/assets/index-Db7llyFT.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-9JIpQiCV.css">
+  </head>
+  <body>
+    <!-- UI Overlay -->
+    <div id="ui-layer">
+      <div id="ui-left">
+        <div id="score">Score: 0</div>
+        <div id="coin-count">🪙 × 0</div>
+        <div id="lives">❤️❤️❤️❤️❤️❤️</div>
+        <div id="power-status"></div>
+        <div id="slide-status"></div>
+      </div>
+      <div id="ui-right">
+        <div id="instructions">
+          <div class="control-row"><span class="key">←→</span> <span class="key">A D</span> Move</div>
+          <div class="control-row"><span class="key">Space</span> <span class="key">W</span> Jump</div>
+          <div class="control-row"><span class="key">↓</span> <span class="key">S</span> <span class="slide-label">Slide/Dash</span></div>
+          <div class="control-row"><span class="key">X</span> <span class="key">F</span> Fire</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Combo Display -->
+    <div id="combo-display"></div>
+
+    <!-- Game Over Overlay -->
+    <div id="game-over">
+      <div id="game-over-box">
+        <h1>GAME OVER</h1>
+        <p>You ran out of lives!</p>
+        <button id="restart-btn">PLAY AGAIN</button>
+      </div>
+    </div>
+
+    <!-- Victory Overlay -->
+    <div id="victory">
+      <div id="victory-box">
+        <h1>🏆 VICTORY! 🏆</h1>
+        <p>You reached Peach's Castle!</p>
+        <div id="final-score-display"></div>
+        <button id="replay-btn">PLAY AGAIN</button>
+      </div>
+    </div>
+
+  </body>
+</html>

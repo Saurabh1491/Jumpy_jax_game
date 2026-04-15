@@ -50,6 +50,14 @@ let starGlowMesh = null;
 // Running dust timer
 let runDustTimer = 0;
 
+// PERF: Pre-created Color objects to avoid per-frame allocations
+const COLOR_EMISSIVE_BLACK = new THREE.Color(0x000000);
+const COLOR_EMISSIVE_FIRE = new THREE.Color(0xff5500);
+const COLOR_EMISSIVE_PURPLE = new THREE.Color(0x7b1fa2);
+const COLOR_EMISSIVE_SLIDE_ORANGE = new THREE.Color(0xffa000);
+const COLOR_EMISSIVE_SLIDE_RED = new THREE.Color(0xff4400);
+const _hslColor = new THREE.Color(); // reusable for star power
+
 // Landing effect state
 let wasInAir = false;
 
@@ -79,7 +87,8 @@ export function setupPlayer(scene) {
   marioRightTex.colorSpace = THREE.SRGBColorSpace;
 
   const playerGeo = new THREE.PlaneGeometry(config.playerSize * 1.2, config.playerSize * 1.2);
-  const playerMat = new THREE.MeshStandardMaterial({ 
+  // PERF: MeshBasicMaterial eliminates PBR shader cost
+  const playerMat = new THREE.MeshBasicMaterial({ 
     map: marioRightTex,
     transparent: true,
     alphaTest: 0.5,
@@ -87,7 +96,7 @@ export function setupPlayer(scene) {
   });
   playerMesh = new THREE.Mesh(playerGeo, playerMat);
   playerMesh.position.set(4, 4, 0.1); 
-  playerMesh.castShadow = true;
+  playerMesh.castShadow = false; // PERF: shadows disabled globally
   scene.add(playerMesh);
 
   // Star power glow ring
@@ -221,10 +230,13 @@ function startSlide() {
   slideScreenShake = 0.06;
 }
 
-export function updatePlayer() {
+export function updatePlayer(dt) {
   if (!playerMesh) return;
 
-  const dt = 0.016; // ~60fps
+  // DELTA-TIME: timeScale = 1.0 at 60fps, 2.0 at 30fps, etc.
+  const timeScale = dt * 60;
+  // PERF: Cache Date.now() — avoids 6+ calls per frame
+  const now = Date.now();
 
   // ── Track air state for landing effect ──
   const currentlyInAir = !playerState.isGrounded;
@@ -240,7 +252,7 @@ export function updatePlayer() {
 
   // ── Screen shake decay ──
   if (slideScreenShake > 0.001) {
-    slideScreenShake *= 0.88;
+    slideScreenShake *= Math.pow(0.88, timeScale);
   } else {
     slideScreenShake = 0;
   }
@@ -281,10 +293,7 @@ export function updatePlayer() {
       const tiltAmount = 0.2 * t;
       playerMesh.rotation.z = dir * -tiltAmount;
 
-      // Offset position down slightly during slide (lower hitbox feel)
-      // playerMesh.position.y -= 0.001;
-
-      // Slide trail afterimages
+      // Slide trail afterimages — DELTA-TIME: timers use real dt
       slideTrailTimer += dt;
       if (slideTrailTimer > 0.05) {
         slideTrailTimer = 0;
@@ -319,7 +328,8 @@ export function updatePlayer() {
   // ══════════════════════════════════════════
   if (!playerState.isSliding) {
     const speed = playerState.isGrounded ? config.playerSpeed : config.playerSpeed * 0.92;
-    const friction = playerState.isGrounded ? 0.72 : 0.88;
+    // DELTA-TIME: Friction decay must use pow for frame-independence
+    const friction = playerState.isGrounded ? Math.pow(0.72, timeScale) : Math.pow(0.88, timeScale);
 
     if (keys.left) {
       playerState.velX = -speed;
@@ -336,13 +346,13 @@ export function updatePlayer() {
     }
 
     // Reset rotation and scale smoothly when not sliding
-    playerMesh.rotation.z *= 0.85; // Smooth return
+    playerMesh.rotation.z *= Math.pow(0.85, timeScale); // Smooth return
   }
 
   // ══════════════════════════════════════════
-  //  PHYSICS — X axis
+  //  PHYSICS — X axis (DELTA-TIME: scale velocity by timeScale)
   // ══════════════════════════════════════════
-  let nextX = playerMesh.position.x + playerState.velX;
+  let nextX = playerMesh.position.x + playerState.velX * timeScale;
   let nextY = playerMesh.position.y;
 
   let cX = checkCollisions(nextX, playerMesh.position.y, playerState, playerMesh.position);
@@ -363,12 +373,12 @@ export function updatePlayer() {
   playerMesh.position.x = nextX;
 
   // ══════════════════════════════════════════
-  //  PHYSICS — Y axis
+  //  PHYSICS — Y axis (DELTA-TIME: gravity and velocity scaled)
   // ══════════════════════════════════════════
-  playerState.velY += config.gravity;
+  playerState.velY += config.gravity * timeScale;
   if (playerState.velY < config.maxFallSpeed) playerState.velY = config.maxFallSpeed;
   
-  nextY = playerMesh.position.y + playerState.velY;
+  nextY = playerMesh.position.y + playerState.velY * timeScale;
 
   let cY = checkCollisions(playerMesh.position.x, nextY, playerState, playerMesh.position);
   playerState.isGrounded = false;
@@ -403,12 +413,17 @@ export function updatePlayer() {
   // ── Running dust particles (when moving fast on ground) ──
   if (playerState.isGrounded && !playerState.isSliding && Math.abs(playerState.velX) > config.playerSpeed * 0.7) {
     runDustTimer += dt;
-    if (runDustTimer > 0.16) {
+    if (runDustTimer > 0.25) { // PERF: Increased from 0.16 to 0.25
       runDustTimer = 0;
       spawnDustPuff(currentScene, playerMesh.position.x, playerMesh.position.y, 1, facingRight ? 1 : -1);
     }
   } else {
     runDustTimer = 0;
+  }
+
+  // ── Slide ready indicator fade-out ──
+  if (slideReadyMesh && slideReadyMesh.material.opacity > 0 && !(playerState.isGrounded && slideCooldown <= 0 && !playerState.isSliding && keys.down)) {
+    slideReadyMesh.material.opacity *= Math.pow(0.9, timeScale); // Fade out
   }
 
   // ══════════════════════════════════════════
@@ -422,11 +437,10 @@ export function updatePlayer() {
     slideReadyMesh.position.z = 0.12;
 
     if (playerState.isGrounded && slideCooldown <= 0 && !playerState.isSliding && keys.down) {
-      // Show arrow when holding down and ready
-      slideReadyMesh.material.opacity = 0.5 + Math.sin(Date.now() * 0.01) * 0.3;
-      slideReadyMesh.scale.y = 0.8 + Math.sin(Date.now() * 0.012) * 0.2;
+      slideReadyMesh.material.opacity = 0.5 + Math.sin(now * 0.01) * 0.3;
+      slideReadyMesh.scale.y = 0.8 + Math.sin(now * 0.012) * 0.2;
     } else {
-      slideReadyMesh.material.opacity *= 0.9; // Fade out
+      slideReadyMesh.material.opacity *= Math.pow(0.9, timeScale); // Fade out
     }
   }
 
@@ -436,22 +450,21 @@ export function updatePlayer() {
     starGlowMesh.visible = true;
     starGlowMesh.position.copy(playerMesh.position);
     starGlowMesh.position.z = 0.05;
-    starGlowMesh.material.opacity = 0.4 + Math.sin(Date.now() * 0.01) * 0.2;
+    starGlowMesh.material.opacity = 0.4 + Math.sin(now * 0.01) * 0.2;
 
-    // Rainbow tint during star power
-    const hue = (Date.now() * 0.003) % 1;
-    playerMesh.material.emissive = new THREE.Color().setHSL(hue, 1, 0.3);
-    playerMesh.material.emissiveIntensity = 0.8;
+    // Rainbow tint during star power (using color property instead of emissive)
+    const hue = (now * 0.003) % 1;
+    _hslColor.setHSL(hue, 0.8, 0.7);
+    playerMesh.material.color.copy(_hslColor);
     
     // Pulsing scale
-    const pulse = 1 + Math.sin(Date.now() * 0.008) * 0.05;
+    const pulse = 1 + Math.sin(now * 0.008) * 0.05;
     starGlowMesh.scale.set(pulse * 1.2, pulse * 1.2, 1);
   } else {
     if (starGlowMesh) {
       starGlowMesh.visible = false;
     }
-    playerMesh.material.emissive = new THREE.Color(0x000000);
-    playerMesh.material.emissiveIntensity = 0;
+    playerMesh.material.color.setHex(0xffffff); // Reset to white (normal tint)
   }
 
   // ── Mega mushroom visual effects ──
@@ -461,26 +474,24 @@ export function updatePlayer() {
     playerMesh.scale.set(megaScale, megaScale, 1);
     // Purple glow
     if (st <= 0) {
-      playerMesh.material.emissive = new THREE.Color(0x7b1fa2);
-      playerMesh.material.emissiveIntensity = 0.3 + Math.sin(Date.now() * 0.005) * 0.15;
+      playerMesh.material.color.copy(COLOR_EMISSIVE_PURPLE);
     }
   } else if (!playerState.isSliding) {
     if (st <= 0) {
       playerMesh.scale.set(1, 1, 1);
+      playerMesh.material.color.setHex(0xffffff); // Reset
     }
   }
 
   // ── Fire power subtle glow ──
   if (hasFirePower() && st <= 0 && mt <= 0) {
-    playerMesh.material.emissive = new THREE.Color(0xff5500);
-    playerMesh.material.emissiveIntensity = 0.15 + Math.sin(Date.now() * 0.006) * 0.08;
+    playerMesh.material.color.copy(COLOR_EMISSIVE_FIRE);
   }
 
   // ── Slide glow effect — golden-orange burst with combo scaling ──
   if (playerState.isSliding && st <= 0) {
     const comboIntensity = Math.min(slideComboCount * 0.15, 0.5);
-    const baseHue = slideComboCount > 2 ? 0xff4400 : 0xffa000;
-    playerMesh.material.emissive = new THREE.Color(baseHue);
-    playerMesh.material.emissiveIntensity = 0.4 + comboIntensity + Math.sin(Date.now() * 0.015) * 0.2;
+    const baseColor = slideComboCount > 2 ? COLOR_EMISSIVE_SLIDE_RED : COLOR_EMISSIVE_SLIDE_ORANGE;
+    playerMesh.material.color.copy(baseColor);
   }
 }

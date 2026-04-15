@@ -9,18 +9,74 @@ export const platforms = [];
 export const mysteryBlocks = [];
 let score = 0;
 
+// ═══════════════════════════════════════════════
+//  PERF: Spatial hash grid for O(1) collision lookups
+//  Instead of iterating all 200+ platforms every frame,
+//  we partition platforms into grid cells and only check nearby cells.
+// ═══════════════════════════════════════════════
+const GRID_CELL_SIZE = 4; // world units per cell
+const spatialGrid = new Map(); // key: "cx,cy" → value: platform[]
+
+function gridKey(cx, cy) { return cx + ',' + cy; }
+
+function insertPlatformIntoGrid(p) {
+  const halfW = p.width / 2, halfH = p.height / 2;
+  const minCX = Math.floor((p.x - halfW) / GRID_CELL_SIZE);
+  const maxCX = Math.floor((p.x + halfW) / GRID_CELL_SIZE);
+  const minCY = Math.floor((p.y - halfH) / GRID_CELL_SIZE);
+  const maxCY = Math.floor((p.y + halfH) / GRID_CELL_SIZE);
+  for (let cx = minCX; cx <= maxCX; cx++) {
+    for (let cy = minCY; cy <= maxCY; cy++) {
+      const key = gridKey(cx, cy);
+      if (!spatialGrid.has(key)) spatialGrid.set(key, []);
+      spatialGrid.get(key).push(p);
+    }
+  }
+}
+
+// PERF: Query platforms near a world position (returns only relevant ones)
+// Used by enemy.js and fireball.js to avoid iterating all platforms
+export function getNearbyPlatforms(worldX, worldY, rangeX, rangeY) {
+  rangeX = rangeX || 2;
+  rangeY = rangeY || 2;
+  const minCX = Math.floor((worldX - rangeX) / GRID_CELL_SIZE);
+  const maxCX = Math.floor((worldX + rangeX) / GRID_CELL_SIZE);
+  const minCY = Math.floor((worldY - rangeY) / GRID_CELL_SIZE);
+  const maxCY = Math.floor((worldY + rangeY) / GRID_CELL_SIZE);
+  const result = [];
+  const seen = new Set();
+  for (let cx = minCX; cx <= maxCX; cx++) {
+    for (let cy = minCY; cy <= maxCY; cy++) {
+      const cell = spatialGrid.get(gridKey(cx, cy));
+      if (!cell) continue;
+      for (let i = 0; i < cell.length; i++) {
+        const p = cell[i];
+        if (!seen.has(p)) {
+          seen.add(p);
+          result.push(p);
+        }
+      }
+    }
+  }
+  return result;
+}
+
 // ── Materials (initialized once) ──
+// MeshLambertMaterial — cheapest light-responsive shader (per-vertex lighting,
+// NO specular). Only used here on BoxGeometry blocks where different face
+// normals benefit from directional light depth shading.
+// All sprites/particles/effects remain MeshBasicMaterial (zero lighting cost).
 let mats = {};
 
 function initMaterials() {
   mats = {
-    G: new THREE.MeshStandardMaterial({ map: groundTexture, roughness: 0.8 }),
-    B: new THREE.MeshStandardMaterial({ map: wood1Texture, roughness: 0.8 }),
-    C: new THREE.MeshStandardMaterial({ map: wood2Texture, roughness: 0.8 }),
-    P: new THREE.MeshStandardMaterial({ map: wood3Texture, roughness: 0.8 }),
-    M: new THREE.MeshStandardMaterial({ map: mysteryGoldTexture, roughness: 0.2, emissive: 0x554411 }),
-    N: new THREE.MeshStandardMaterial({ map: mysteryNeonTexture, roughness: 0.2, emissive: 0x1133ff }),
-    O: new THREE.MeshStandardMaterial({ map: mysteryRuneTexture, roughness: 0.2, emissive: 0x8811aa }),
+    G: new THREE.MeshLambertMaterial({ map: groundTexture }),
+    B: new THREE.MeshLambertMaterial({ map: wood1Texture }),
+    C: new THREE.MeshLambertMaterial({ map: wood2Texture }),
+    P: new THREE.MeshLambertMaterial({ map: wood3Texture }),
+    M: new THREE.MeshLambertMaterial({ map: mysteryGoldTexture }),
+    N: new THREE.MeshLambertMaterial({ map: mysteryNeonTexture }),
+    O: new THREE.MeshLambertMaterial({ map: mysteryRuneTexture }),
   };
 }
 
@@ -39,11 +95,13 @@ function placeBlockRun(scene, gx, gy, len, type) {
   }
   const mesh = new THREE.Mesh(geo, mat);
   mesh.position.set(gx * bs + w / 2 - bs / 2, gy * bs, 0);
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
+  mesh.castShadow = false;   // PERF: shadows disabled globally
+  mesh.receiveShadow = false; // PERF: shadows disabled globally
   scene.add(mesh);
   if ('MNO'.includes(type)) mysteryBlocks.push({ mesh, baseY: gy * bs, hit: false, bounceTime: 0 });
-  platforms.push({ x: mesh.position.x, y: mesh.position.y, width: w, height: bs, type, ref: 'MNO'.includes(type) ? mysteryBlocks[mysteryBlocks.length - 1] : null });
+  const plat = { x: mesh.position.x, y: mesh.position.y, width: w, height: bs, type, ref: 'MNO'.includes(type) ? mysteryBlocks[mysteryBlocks.length - 1] : null };
+  platforms.push(plat);
+  insertPlatformIntoGrid(plat); // PERF: Index into spatial hash
 }
 
 function block(s, gx, gy, t) { placeBlockRun(s, gx, gy, 1, t); }
@@ -423,7 +481,10 @@ export function checkCollisions(nextX, nextY, pState) {
   const pL = nextX - half, pR = nextX + half, pB = nextY - half, pT = nextY + half;
   let col = { hitX: false, hitY: false, groundY: null, ceilY: null, wallX: null };
 
-  for (const p of platforms) {
+  // PERF: Spatial hash lookup — only check nearby platforms instead of all 200+
+  const nearby = getNearbyPlatforms(nextX, nextY, half + 1, half + 1);
+  for (let i = 0; i < nearby.length; i++) {
+    const p = nearby[i];
     const pl = p.x - p.width / 2, pr = p.x + p.width / 2, pb = p.y - p.height / 2, pt = p.y + p.height / 2;
     if (pR > pl && pL < pr && pT > pb && pB < pt) {
       const oL = pR - pl, oR = pr - pL, oT = pB - pt, oB = pb - pT;
@@ -444,16 +505,22 @@ export function checkCollisions(nextX, nextY, pState) {
 // ══════════════════════════════════════════════
 //  Mystery block animation & hit handling
 // ══════════════════════════════════════════════
-export function animateMysteryBlocks() {
-  const t = Date.now() * 0.005;
-  mysteryBlocks.forEach(mb => {
+export function animateMysteryBlocks(elapsed, dt) {
+  const timeScale = dt * 60;
+  const t = elapsed * 5; // replaces Date.now() * 0.005 — same visual speed
+  // PERF: for loop instead of forEach; scale pulse instead of emissive (MeshBasicMaterial has no emissive)
+  for (let i = 0; i < mysteryBlocks.length; i++) {
+    const mb = mysteryBlocks[i];
     if (mb.hit) {
-      if (mb.bounceTime < Math.PI) { mb.bounceTime += 0.2; mb.mesh.position.y = mb.baseY + Math.sin(mb.bounceTime) * 0.5; }
-      else { mb.mesh.position.y = mb.baseY; mb.mesh.material.emissive.setHex(0x000000); }
+      // DELTA-TIME: bounce speed scaled by timeScale (was fixed 0.2 per frame)
+      if (mb.bounceTime < Math.PI) { mb.bounceTime += 0.2 * timeScale; mb.mesh.position.y = mb.baseY + Math.sin(mb.bounceTime) * 0.5; }
+      else { mb.mesh.position.y = mb.baseY; }
     } else {
-      mb.mesh.material.emissiveIntensity = Math.abs(Math.sin(t + mb.mesh.position.x));
+      // Gentle scale pulse to simulate glow (replaces emissive)
+      const pulse = 1 + Math.abs(Math.sin(t + mb.mesh.position.x)) * 0.06;
+      mb.mesh.scale.set(pulse, pulse, 1);
     }
-  });
+  }
 }
 
 export function handleMysteryBlockHit(collisionY, playerX, scene) {

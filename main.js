@@ -14,37 +14,35 @@ const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0x87ceeb, 0.003);
 
 const aspect = window.innerWidth / window.innerHeight;
-const frustumSize = 15;
+const frustumSize = 17;
 const camera = new THREE.OrthographicCamera(
   (frustumSize * aspect) / -2, (frustumSize * aspect) / 2,
   frustumSize / 2, frustumSize / -2, 0.1, 100
 );
 camera.position.set(0, 5, 20);
 
-const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+// ── PERF: Disabled antialias, capped pixelRatio to 1, prefer high-performance GPU ──
+const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'high-performance' });
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.1;
+renderer.setPixelRatio(1); // PERF: Always 1× — smart TVs are 1080p, 2× wastes fill rate
+// PERF: Shadows disabled entirely — biggest single-impact optimization for low-end GPUs
+renderer.shadowMap.enabled = false;
+// PERF: NoToneMapping eliminates per-fragment tone mapping math
+renderer.toneMapping = THREE.NoToneMapping;
 document.body.appendChild(renderer.domElement);
 
 // --- Lighting ---
-scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+// Ambient provides base brightness so no face is pure black.
+// Reduced to 0.7 so the directional light's contribution is visible.
+scene.add(new THREE.AmbientLight(0xffffff, 0.7));
 
-const dirLight = new THREE.DirectionalLight(0xffeeba, 1.2);
-dirLight.position.set(5, 15, 10);
-dirLight.castShadow = true;
-dirLight.shadow.mapSize.set(2048, 2048);
-dirLight.shadow.camera.near = 0.5;
-dirLight.shadow.camera.far = 50;
-dirLight.shadow.camera.left = -30;
-dirLight.shadow.camera.right = 30;
-dirLight.shadow.camera.top = 30;
-dirLight.shadow.camera.bottom = -30;
+// Low-intensity directional light — adds subtle depth shading to level blocks
+// (only affects MeshLambertMaterial objects; MeshBasicMaterial sprites ignore it)
+// No shadows enabled → zero shadow-map GPU cost.
+const dirLight = new THREE.DirectionalLight(0xfff4e0, 0.4); // warm white, low intensity
+dirLight.position.set(5, 10, 8); // upper-right — top faces brighter, side faces darker
+dirLight.castShadow = false;
 scene.add(dirLight);
-scene.add(new THREE.DirectionalLight(0xffd090, 0.3).translateX(-5).translateY(10));
 
 // --- Game Init ---
 buildLevel(scene);
@@ -103,6 +101,13 @@ let gameOver = false;
 let victory = false;
 let slideKillScore = 0; // Bonus score from slide kills
 
+// PERF: Frame counter for throttling UI updates and non-critical work
+let frameCount = 0;
+// PERF: Cache last background position to avoid redundant CSS writes
+let lastBgPosX = 0;
+// PERF: Track last camera zoom to skip unnecessary projection matrix updates
+let lastCameraZoom = 1;
+
 function animate() {
   requestAnimationFrame(animate);
 
@@ -111,16 +116,22 @@ function animate() {
     return;
   }
 
+  frameCount++;
+  // ══ DELTA-TIME: Frame-rate independent game loop ══
+  // getDelta() MUST be called before getElapsedTime() — Three.js Clock internals
+  // dt = actual seconds since last frame. Clamped to prevent death spiral.
+  const rawDt = clock.getDelta();
+  const dt = Math.min(rawDt, 0.05); // Cap at ~20fps equivalent
   const elapsed = clock.getElapsedTime();
 
-  updatePlayer();
-  animateMysteryBlocks();
-  animateCoins(elapsed);
-  updateEnemies(elapsed, scene, player.position.x);
-  updatePowerups(elapsed, scene);
-  updateFireballs(elapsed, scene);
-  updateAllPowerupEffects(scene);
-  updateEnvironment(elapsed, camera.position.x);
+  updatePlayer(dt);
+  animateMysteryBlocks(elapsed, dt);
+  animateCoins(elapsed, dt);
+  updateEnemies(elapsed, scene, player.position.x, dt);
+  updatePowerups(elapsed, scene, dt);
+  updateFireballs(elapsed, scene, dt);
+  updateAllPowerupEffects(scene, dt);
+  updateEnvironment(elapsed, camera.position.x, dt);
 
   // Coin collection
   checkCoinCollection(player.position.x, player.position.y, scene);
@@ -243,68 +254,87 @@ function animate() {
   }
 
   // ── Camera with screen shake (including slide shake) ──
+  // DELTA-TIME: Camera lerp and shake decay are frame-rate independent
+  const timeScale = dt * 60; // 1.0 at 60fps, 2.0 at 30fps, etc.
   const totalShake = Math.max(shakeIntensity, slideScreenShake);
   const targetCamX = player.position.x;
   const targetCamY = player.position.y + 2;
-  camera.position.x += (targetCamX - camera.position.x) * 0.08;
-  camera.position.y += (targetCamY - camera.position.y) * 0.04;
+  camera.position.x += (targetCamX - camera.position.x) * 0.08 * timeScale;
+  camera.position.y += (targetCamY - camera.position.y) * 0.04 * timeScale;
 
   // Apply shake
   if (totalShake > 0.001) {
     camera.position.x += (Math.random() - 0.5) * totalShake * 2;
     camera.position.y += (Math.random() - 0.5) * totalShake * 2;
-    shakeIntensity *= shakeDecay;
+    shakeIntensity *= Math.pow(shakeDecay, timeScale);
   } else {
     shakeIntensity = 0;
   }
 
   // Slight zoom during slide for dynamic feel
+  let targetZoom;
   if (sliding) {
-    const zoom = 1 - 0.015;
-    camera.zoom += (zoom - camera.zoom) * 0.1;
+    targetZoom = 1 - 0.015;
   } else {
-    camera.zoom += (1 - camera.zoom) * 0.05;
+    targetZoom = 1;
   }
-  camera.updateProjectionMatrix();
+  camera.zoom += (targetZoom - camera.zoom) * (sliding ? 0.1 : 0.05) * timeScale;
 
-  dirLight.position.x = camera.position.x + 5;
-  dirLight.target.position.x = camera.position.x;
-  dirLight.target.updateMatrixWorld();
-
-  document.body.style.backgroundPosition = `${-camera.position.x * 20}px center`;
-
-  // UI
-  if (scoreEl) {
-    let s = getScore() + getCoinScore() + Math.floor(player.position.x) + slideKillScore;
-    scoreEl.innerText = `Score: ${Math.max(0, s)}`;
+  // PERF: Only update projection matrix when zoom actually changed
+  if (Math.abs(camera.zoom - lastCameraZoom) > 0.0001) {
+    camera.updateProjectionMatrix();
+    lastCameraZoom = camera.zoom;
   }
-  if (coinEl) coinEl.innerText = `🪙 × ${getCoinCount()}`;
-  if (livesEl) livesEl.innerText = '❤️'.repeat(Math.max(0, getLives()));
 
-  // Power status UI
-  if (powerEl) {
-    let status = '';
-    if (getStarTimer() > 0) {
-      status = `⭐ ${Math.ceil(getStarTimer())}s`;
-    } else if (hasFirePower()) {
-      status = '🔥 FIRE';
+  // PERF: Directional light removed — no per-frame position updates needed
+
+  // PERF: Only update background CSS when position changes by ≥1px
+  const bgPosX = Math.round(-camera.position.x * 20);
+  if (bgPosX !== lastBgPosX) {
+    document.body.style.backgroundPosition = `${bgPosX}px center`;
+    lastBgPosX = bgPosX;
+  }
+
+  // PERF: Throttle UI updates to every 4th frame — text reflow is expensive
+  if (frameCount % 4 === 0) {
+    if (scoreEl) {
+      let s = getScore() + getCoinScore() + Math.floor(player.position.x) + slideKillScore;
+      scoreEl.innerText = `Score: ${Math.max(0, s)}`;
     }
-    if (getMegaTimer() > 0) {
-      status += (status ? ' | ' : '') + `🍄 ${Math.ceil(getMegaTimer())}s`;
+    if (coinEl) coinEl.innerText = `🪙 × ${getCoinCount()}`;
+    if (livesEl) livesEl.innerText = '❤️'.repeat(Math.max(0, getLives()));
+
+    // Power status UI
+    if (powerEl) {
+      let status = '';
+      if (getStarTimer() > 0) {
+        status = `⭐ ${Math.ceil(getStarTimer())}s`;
+      } else if (hasFirePower()) {
+        status = '🔥 FIRE';
+      }
+      if (getMegaTimer() > 0) {
+        status += (status ? ' | ' : '') + `🍄 ${Math.ceil(getMegaTimer())}s`;
+      }
+      powerEl.innerText = status;
+      powerEl.style.display = status ? 'block' : 'none';
     }
-    powerEl.innerText = status;
-    powerEl.style.display = status ? 'block' : 'none';
   }
 
-  // Slide status indicator
-  if (slideEl) {
-    if (sliding) {
-      slideEl.innerText = '⚡ SLIDING';
-      slideEl.style.display = 'block';
-      slideEl.style.opacity = '1';
-    } else {
-      slideEl.style.opacity = String(Math.max(0, parseFloat(slideEl.style.opacity || '0') - 0.05));
-      if (parseFloat(slideEl.style.opacity) <= 0) slideEl.style.display = 'none';
+  // Slide status indicator — PERF: moved into throttled block
+  if (frameCount % 4 === 0) {
+    if (slideEl) {
+      if (sliding) {
+        slideEl.innerText = '⚡ SLIDING';
+        slideEl.style.display = 'block';
+        slideEl.style.opacity = '1';
+      } else {
+        const op = parseFloat(slideEl.style.opacity || '0');
+        if (op > 0) {
+          slideEl.style.opacity = String(Math.max(0, op - 0.15));
+        } else {
+          slideEl.style.display = 'none';
+        }
+      }
     }
   }
 
@@ -336,6 +366,7 @@ window.addEventListener('resize', () => {
   camera.top = frustumSize / 2;
   camera.bottom = frustumSize / -2;
   camera.updateProjectionMatrix();
+  lastCameraZoom = camera.zoom;
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 

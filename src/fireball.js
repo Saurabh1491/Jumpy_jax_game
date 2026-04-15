@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { config } from './config.js';
-import { platforms } from './level.js';
+import { platforms, getNearbyPlatforms } from './level.js';
 
 // ══════════════════════════════════════════════════════════
 //  FIREBALL SYSTEM
@@ -16,6 +16,10 @@ const fireballs = [];
 const fireParticles = [];
 let shootCooldown = 0;
 let facingRight = true;
+
+// DELTA-TIME: Module-level dt/timeScale for nested functions
+let _dt = 1/60;
+let _timeScale = 1;
 
 const MAX_FIREBALLS = 3;
 const FIREBALL_SPEED = 0.3;
@@ -60,6 +64,8 @@ function createFireballTexture() {
   const tex = new THREE.CanvasTexture(c);
   tex.magFilter = THREE.LinearFilter;
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false; // PERF
+  tex.minFilter = THREE.LinearFilter; // PERF
   return tex;
 }
 
@@ -78,11 +84,26 @@ function createFireTrailTexture() {
   x.fillRect(0, 0, s, s);
 
   const tex = new THREE.CanvasTexture(c);
+  tex.generateMipmaps = false; // PERF
+  tex.minFilter = THREE.LinearFilter; // PERF
   return tex;
 }
 
 const fireballTex = createFireballTexture();
 const fireTrailTex = createFireTrailTexture();
+
+// PERF: Shared geometry for fire trail particles
+const sharedFireParticleGeo = new THREE.PlaneGeometry(0.12, 0.12);
+const sharedFireParticleBigGeo = new THREE.PlaneGeometry(0.22, 0.22);
+
+// PERF: Pre-created color objects for fire particle colors
+const FIRE_COLORS = [
+  new THREE.Color('#fff9c4'),
+  new THREE.Color('#ffeb3b'),
+  new THREE.Color('#ff9800'),
+  new THREE.Color('#ff5722'),
+  new THREE.Color('#f44336'),
+];
 
 // ══════════════════════════════════════════════
 //  Shoot a fireball
@@ -118,8 +139,8 @@ export function shootFireball(scene, playerX, playerY) {
     trailTimer: 0,
   });
 
-  // Muzzle flash particle burst
-  for (let i = 0; i < 5; i++) {
+  // PERF: Reduced muzzle flash particles from 5 to 3
+  for (let i = 0; i < 3; i++) {
     spawnFireParticle(scene, playerX + dir * 0.6, playerY,
       dir * (0.03 + Math.random() * 0.05),
       (Math.random() - 0.5) * 0.06,
@@ -133,26 +154,31 @@ export function shootFireball(scene, playerX, playerY) {
 // ══════════════════════════════════════════════
 //  Update fireballs each frame
 // ══════════════════════════════════════════════
-export function updateFireballs(elapsed, scene) {
+export function updateFireballs(elapsed, scene, dt) {
+  const timeScale = dt * 60;
+  _dt = dt;
+  _timeScale = timeScale;
   // Cooldown
-  if (shootCooldown > 0) shootCooldown -= 0.016;
+  if (shootCooldown > 0) shootCooldown -= dt;
 
-  fireballs.forEach(fb => {
-    if (!fb.alive) return;
+  // PERF: for loop instead of forEach
+  for (let fi = 0; fi < fireballs.length; fi++) {
+    const fb = fireballs[fi];
+    if (!fb.alive) continue;
 
-    fb.life -= 0.016;
+    fb.life -= dt;
     if (fb.life <= 0 || Math.abs(fb.x - fb.spawnX) > 30 || fb.bounceCount > 6) {
       fb.alive = false;
       destroyFireball(fb, scene);
-      return;
+      continue;
     }
 
     // Apply gravity
-    fb.velY += config.gravity * 0.8;
+    fb.velY += config.gravity * 0.8 * timeScale;
     if (fb.velY < -0.3) fb.velY = -0.3;
 
-    fb.x += fb.velX;
-    fb.y += fb.velY;
+    fb.x += fb.velX * timeScale;
+    fb.y += fb.velY * timeScale;
 
     // Platform collision — bounce!
     const fbHalf = 0.2;
@@ -161,7 +187,10 @@ export function updateFireballs(elapsed, scene) {
     const fbLeft = fb.x - fbHalf;
     const fbRight = fb.x + fbHalf;
 
-    for (const p of platforms) {
+    // PERF: Spatial hash lookup instead of iterating all platforms
+    const nearPlats = getNearbyPlatforms(fb.x, fb.y, fbHalf + 1, fbHalf + 1);
+    for (let pi = 0; pi < nearPlats.length; pi++) {
+      const p = nearPlats[pi];
       const pl = p.x - p.width / 2, pr = p.x + p.width / 2;
       const pb = p.y - p.height / 2, pt = p.y + p.height / 2;
 
@@ -189,15 +218,15 @@ export function updateFireballs(elapsed, scene) {
     fb.mesh.position.set(fb.x, fb.y, 0.2);
 
     // Rotation animation
-    fb.mesh.rotation.z += fb.velX * 8;
+    fb.mesh.rotation.z += fb.velX * 8 * timeScale;
 
     // Scale pulse
     const pulse = 0.9 + Math.sin(elapsed * 15 + fb.x * 5) * 0.15;
     fb.mesh.scale.set(pulse, pulse, 1);
 
-    // Trail particles
-    fb.trailTimer += 0.016;
-    if (fb.trailTimer > 0.04) {
+    // Trail particles — PERF: Reduced frequency
+    fb.trailTimer += dt;
+    if (fb.trailTimer > 0.08) {
       fb.trailTimer = 0;
       spawnFireParticle(scene, fb.x, fb.y,
         -fb.velX * 0.2 + (Math.random() - 0.5) * 0.02,
@@ -205,7 +234,7 @@ export function updateFireballs(elapsed, scene) {
         0.2 + Math.random() * 0.1
       );
     }
-  });
+  }
 
   // Clean up dead fireballs
   for (let i = fireballs.length - 1; i >= 0; i--) {
@@ -259,9 +288,9 @@ function destroyFireball(fb, scene, explosion) {
   fb.mesh.material.dispose();
 
   if (explosion) {
-    // Big explosion particles
-    for (let i = 0; i < 14; i++) {
-      const angle = (i / 14) * Math.PI * 2;
+    // PERF: Reduced explosion particles from 14 to 8
+    for (let i = 0; i < 8; i++) {
+      const angle = (i / 8) * Math.PI * 2;
       spawnFireParticle(scene, fb.x, fb.y,
         Math.cos(angle) * (0.06 + Math.random() * 0.08),
         Math.sin(angle) * (0.06 + Math.random() * 0.08),
@@ -276,12 +305,10 @@ function destroyFireball(fb, scene, explosion) {
 //  Fire trail particles
 // ══════════════════════════════════════════════
 function spawnFireParticle(scene, x, y, vx, vy, life, big) {
-  const size = big ? (0.2 + Math.random() * 0.25) : (0.1 + Math.random() * 0.15);
-  const geo = new THREE.PlaneGeometry(size, size);
+  const geo = big ? sharedFireParticleBigGeo : sharedFireParticleGeo; // PERF: shared geo
 
-  // Random fire color
-  const colors = ['#fff9c4', '#ffeb3b', '#ff9800', '#ff5722', '#f44336'];
-  const color = new THREE.Color(colors[Math.floor(Math.random() * colors.length)]);
+  // PERF: Use pre-created color objects instead of new THREE.Color() per particle
+  const color = FIRE_COLORS[Math.floor(Math.random() * FIRE_COLORS.length)];
 
   const mat = new THREE.MeshBasicMaterial({
     color, transparent: true, opacity: 1.0,
@@ -298,10 +325,10 @@ function spawnFireParticle(scene, x, y, vx, vy, life, big) {
 function updateFireParticles(scene) {
   for (let i = fireParticles.length - 1; i >= 0; i--) {
     const p = fireParticles[i];
-    p.life -= 0.016;
-    p.mesh.position.x += p.vx;
-    p.mesh.position.y += p.vy;
-    p.vy -= 0.001;
+    p.life -= _dt;
+    p.mesh.position.x += p.vx * _timeScale;
+    p.mesh.position.y += p.vy * _timeScale;
+    p.vy -= 0.001 * _timeScale;
     const t = Math.max(0, p.life / p.maxLife);
     p.mesh.material.opacity = t;
     p.mesh.scale.set(t, t, 1);

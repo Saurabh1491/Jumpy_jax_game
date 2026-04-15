@@ -82,6 +82,8 @@ function createCoinTexture() {
   const texture = new THREE.CanvasTexture(canvas);
   texture.magFilter = THREE.NearestFilter;
   texture.colorSpace = THREE.SRGBColorSpace;
+  texture.generateMipmaps = false; // PERF
+  texture.minFilter = THREE.LinearFilter; // PERF
   return texture;
 }
 
@@ -105,6 +107,8 @@ function createSparkleTexture() {
   ctx.fillRect(0, 0, size, size);
 
   const tex = new THREE.CanvasTexture(canvas);
+  tex.generateMipmaps = false; // PERF
+  tex.minFilter = THREE.LinearFilter; // PERF
   return tex;
 }
 
@@ -115,10 +119,21 @@ const coins = [];         // { mesh, baseY, collected, sparkles }
 const coinTexture = createCoinTexture();
 const sparkleTexture = createSparkleTexture();
 
+// PERF: Shared geometry and material for all coins
+// MeshBasicMaterial eliminates PBR lighting cost
+const COIN_RADIUS = 0.45;
+const sharedCoinGeo = new THREE.PlaneGeometry(COIN_RADIUS * 2, COIN_RADIUS * 2);
+const sharedCoinMat = new THREE.MeshBasicMaterial({
+  map: coinTexture,
+  transparent: true,
+  alphaTest: 0.3,
+  side: THREE.DoubleSide,
+});
+
 let coinScore = 0;
 let coinCount = 0;
 
-const COIN_RADIUS = 0.45;
+
 
 export function getCoinScore() { return coinScore; }
 export function getCoinCount() { return coinCount; }
@@ -127,19 +142,8 @@ export function getCoinCount() { return coinCount; }
  * Place a single coin into the scene at world-space (x, y).
  */
 export function placeCoin(scene, worldX, worldY) {
-  const geo = new THREE.PlaneGeometry(COIN_RADIUS * 2, COIN_RADIUS * 2);
-  const mat = new THREE.MeshStandardMaterial({
-    map: coinTexture,
-    transparent: true,
-    alphaTest: 0.3,
-    side: THREE.DoubleSide,
-    emissive: 0x997700,
-    emissiveIntensity: 0.35,
-    roughness: 0.3,
-    metalness: 0.6,
-  });
-
-  const mesh = new THREE.Mesh(geo, mat);
+  // PERF: Shared geometry AND material (no cloning, since we no longer need individual emissive)
+  const mesh = new THREE.Mesh(sharedCoinGeo, sharedCoinMat);
   mesh.position.set(worldX, worldY, 0.15);
   mesh.castShadow = false;
   scene.add(mesh);
@@ -150,33 +154,37 @@ export function placeCoin(scene, worldX, worldY) {
 /**
  * Animate all coins (rotation + bob) and handle sparkle particles.
  */
-export function animateCoins(time) {
-  coins.forEach((c) => {
+export function animateCoins(time, dt) {
+  const timeScale = dt * 60;
+  // PERF: for loop instead of forEach
+  for (let ci = 0; ci < coins.length; ci++) {
+    const c = coins[ci];
     if (c.collected) {
       // Animate sparkle particles
       if (c.sparkles) {
-        c.sparkleTime += 0.05;
+        c.sparkleTime += 0.05 * timeScale;
         if (c.sparkleTime > 1.0) {
           // Remove sparkles
-          c.sparkles.forEach(s => {
+          for (let si = 0; si < c.sparkles.length; si++) {
+            const s = c.sparkles[si];
             s.parent.remove(s);
             s.geometry.dispose();
             s.material.dispose();
-          });
+          }
           c.sparkles = null;
         } else {
-          c.sparkles.forEach((s, i) => {
-            const angle = (i / c.sparkles.length) * Math.PI * 2;
-            const spread = c.sparkleTime * 2.0;
-            s.position.x += Math.cos(angle) * 0.06;
-            s.position.y += Math.sin(angle) * 0.06 + 0.02;
+          for (let si = 0; si < c.sparkles.length; si++) {
+            const s = c.sparkles[si];
+            const angle = (si / c.sparkles.length) * Math.PI * 2;
+            s.position.x += Math.cos(angle) * 0.06 * timeScale;
+            s.position.y += Math.sin(angle) * 0.06 * timeScale + 0.02 * timeScale;
             s.material.opacity = 1.0 - c.sparkleTime;
             const sc = (1.0 - c.sparkleTime) * 0.5;
             s.scale.set(sc, sc, 1);
-          });
+          }
         }
       }
-      return;
+      continue;
     }
 
     // Bob motion
@@ -184,33 +192,33 @@ export function animateCoins(time) {
 
     // Gentle "fake spin" via scale-x squash/stretch
     c.mesh.scale.x = 0.7 + 0.3 * Math.abs(Math.sin(time * 2.5 + c.mesh.position.x));
-
-    // Emissive pulse
-    c.mesh.material.emissiveIntensity = 0.25 + 0.2 * Math.sin(time * 4.0 + c.mesh.position.x * 2.0);
-  });
+  }
 }
 
 /**
  * Check if the player collects any coins.
  */
 export function checkCoinCollection(playerX, playerY, scene) {
+  // PERF: Squared distance avoids expensive Math.sqrt
   const pickupDist = config.playerSize * 0.55 + COIN_RADIUS;
+  const pickupDistSq = pickupDist * pickupDist;
 
-  coins.forEach((c) => {
-    if (c.collected) return;
+  for (let ci = 0; ci < coins.length; ci++) {
+    const c = coins[ci];
+    if (c.collected) continue;
 
     const dx = playerX - c.mesh.position.x;
     const dy = playerY - c.mesh.position.y;
-    const dist = Math.sqrt(dx * dx + dy * dy);
+    const distSq = dx * dx + dy * dy;
 
-    if (dist < pickupDist) {
+    if (distSq < pickupDistSq) {
       c.collected = true;
       coinScore += 50;
       coinCount++;
 
-      // Spawn sparkle particles
+      // PERF: Reduced sparkle particles from 8 to 4
       const sparkles = [];
-      const numParticles = 8;
+      const numParticles = 4;
       for (let i = 0; i < numParticles; i++) {
         const sg = new THREE.PlaneGeometry(0.3, 0.3);
         const sm = new THREE.MeshBasicMaterial({
@@ -232,5 +240,5 @@ export function checkCoinCollection(playerX, playerY, scene) {
       // Hide the coin mesh
       scene.remove(c.mesh);
     }
-  });
+  }
 }

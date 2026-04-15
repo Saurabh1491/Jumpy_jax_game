@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { config } from './config.js';
-import { platforms } from './level.js';
+import { platforms, getNearbyPlatforms } from './level.js';
 
 // ══════════════════════════════════════════════════════════
 //  ENEMY SYSTEM  — Canvas-API rendered sprites
@@ -13,10 +13,20 @@ import { platforms } from './level.js';
 //    BULLETBILL  (flying)  — fast horizontal projectile
 // ══════════════════════════════════════════════════════════
 
+// DELTA-TIME: Module-level dt so checkEnemyCollisions can access it
+let _moduleDt = 1/60;
+
 export const enemies = [];
 let playerLives = 6;
 let invincibleTimer = 0;
 let deathParticles = [];
+
+// PERF: Pre-created Color objects to avoid per-frame allocations
+const COLOR_FLASH = new THREE.Color(0xff6600);
+const COLOR_BLACK = new THREE.Color(0x000000);
+
+// PERF: Cull distance — enemies beyond this from camera skip full AI updates
+const CULL_DISTANCE = 35;
 
 export function getLives() { return playerLives; }
 export function addLife() { playerLives = Math.min(playerLives + 1, 8); }
@@ -531,6 +541,12 @@ const bulletBillTex = createBulletBillTexture();
 const bulletLauncherTex = createBulletLauncherTexture();
 const splatTex = createSplatTexture();
 
+// PERF: Shared geometries per enemy type — avoids creating new PlaneGeometry per instance
+const sharedGoombaGeo = new THREE.PlaneGeometry(config.playerSize, config.playerSize);
+const sharedSpikeGeo = new THREE.PlaneGeometry(config.blockSize, config.blockSize);
+const sharedKoopaGeo = new THREE.PlaneGeometry(config.playerSize * 1.15, config.playerSize * 1.15);
+const sharedParaGoombaGeo = new THREE.PlaneGeometry(config.playerSize * 1.2, config.playerSize * 1.2);
+
 // ══════════════════════════════════════════════
 //  Spawn helpers
 // ══════════════════════════════════════════════
@@ -539,14 +555,15 @@ const bs = config.blockSize;
 export function spawnGoomba(scene, gx, gy, patrolRange) {
   patrolRange = patrolRange || 6;
   const size = config.playerSize * 1.0;
-  const geo = new THREE.PlaneGeometry(size, size);
-  const mat = new THREE.MeshStandardMaterial({
+  // PERF: MeshBasicMaterial + shared geometry
+  const mat = new THREE.MeshBasicMaterial({
     map: goombaTex, transparent: true, alphaTest: 0.3,
-    side: THREE.DoubleSide, roughness: 0.8,
+    side: THREE.DoubleSide,
   });
-  const mesh = new THREE.Mesh(geo, mat);
+  const mesh = new THREE.Mesh(sharedGoombaGeo, mat);
   const wx = gx * bs, wy = gy * bs;
   mesh.position.set(wx, wy, 0.12);
+  mesh.castShadow = false; // PERF
   scene.add(mesh);
 
   enemies.push({
@@ -567,13 +584,14 @@ export function spawnGoomba(scene, gx, gy, patrolRange) {
 
 export function spawnSpike(scene, gx, gy) {
   const w = bs * 1.0, h = bs * 1.0;
-  const geo = new THREE.PlaneGeometry(w, h);
-  const mat = new THREE.MeshStandardMaterial({
+  // PERF: MeshBasicMaterial + shared geometry
+  const mat = new THREE.MeshBasicMaterial({
     map: spikeTex, transparent: true, alphaTest: 0.2,
-    side: THREE.DoubleSide, emissive: 0x441111, emissiveIntensity: 0.3,
+    side: THREE.DoubleSide,
   });
-  const mesh = new THREE.Mesh(geo, mat);
+  const mesh = new THREE.Mesh(sharedSpikeGeo, mat);
   mesh.position.set(gx * bs, gy * bs, 0.12);
+  mesh.castShadow = false; // PERF
   scene.add(mesh);
 
   enemies.push({
@@ -591,14 +609,15 @@ export function spawnSpike(scene, gx, gy) {
 export function spawnKoopa(scene, gx, gy, patrolRange) {
   patrolRange = patrolRange || 5;
   const size = config.playerSize * 1.15;
-  const geo = new THREE.PlaneGeometry(size, size);
-  const mat = new THREE.MeshStandardMaterial({
+  // PERF: MeshBasicMaterial + shared geometry
+  const mat = new THREE.MeshBasicMaterial({
     map: koopaTex, transparent: true, alphaTest: 0.3,
-    side: THREE.DoubleSide, roughness: 0.6,
+    side: THREE.DoubleSide,
   });
-  const mesh = new THREE.Mesh(geo, mat);
+  const mesh = new THREE.Mesh(sharedKoopaGeo, mat);
   const wx = gx * bs, wy = gy * bs;
   mesh.position.set(wx, wy, 0.12);
+  mesh.castShadow = false; // PERF
   scene.add(mesh);
 
   enemies.push({
@@ -623,14 +642,15 @@ export function spawnKoopa(scene, gx, gy, patrolRange) {
 export function spawnParaGoomba(scene, gx, gy, patrolRange) {
   patrolRange = patrolRange || 6;
   const size = config.playerSize * 1.2;
-  const geo = new THREE.PlaneGeometry(size, size);
-  const mat = new THREE.MeshStandardMaterial({
+  // PERF: MeshBasicMaterial + shared geometry
+  const mat = new THREE.MeshBasicMaterial({
     map: paraGoombaTex, transparent: true, alphaTest: 0.3,
-    side: THREE.DoubleSide, roughness: 0.6,
+    side: THREE.DoubleSide,
   });
-  const mesh = new THREE.Mesh(geo, mat);
+  const mesh = new THREE.Mesh(sharedParaGoombaGeo, mat);
   const wx = gx * bs, wy = gy * bs;
   mesh.position.set(wx, wy, 0.14);
+  mesh.castShadow = false; // PERF
   scene.add(mesh);
 
   enemies.push({
@@ -659,12 +679,13 @@ const bulletLaunchers = [];
 export function spawnBulletLauncher(scene, gx, gy) {
   const w = bs * 1.0, h = bs * 1.5;
   const geo = new THREE.PlaneGeometry(w, h);
-  const mat = new THREE.MeshStandardMaterial({
+  const mat = new THREE.MeshBasicMaterial({
     map: bulletLauncherTex, transparent: true, alphaTest: 0.2,
-    side: THREE.DoubleSide, roughness: 0.9,
+    side: THREE.DoubleSide,
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.position.set(gx * bs, gy * bs + h * 0.15, 0.10);
+  mesh.castShadow = false; // PERF
   scene.add(mesh);
 
   // Launcher doesn't go into enemies array — it's a spawner
@@ -673,6 +694,7 @@ export function spawnBulletLauncher(scene, gx, gy) {
     x: gx * bs,
     y: gy * bs + h * 0.5,
     fireTimer: 2 + Math.random() * 2,
+    flashTimer: 0, // PERF: timer-based flash
     fireInterval: 3.5 + Math.random() * 1.5,
     lastPlayerX: 0,
   });
@@ -681,13 +703,13 @@ export function spawnBulletLauncher(scene, gx, gy) {
 function fireBullet(scene, launcherX, launcherY, direction) {
   const size = config.playerSize * 1.1;
   const geo = new THREE.PlaneGeometry(size * 1.4, size);
-  const mat = new THREE.MeshStandardMaterial({
+  const mat = new THREE.MeshBasicMaterial({
     map: bulletBillTex, transparent: true, alphaTest: 0.3,
-    side: THREE.DoubleSide, roughness: 0.5,
-    emissive: 0x331100, emissiveIntensity: 0.3,
+    side: THREE.DoubleSide,
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.position.set(launcherX, launcherY, 0.13);
+  mesh.castShadow = false; // PERF
   if (direction > 0) mesh.scale.x = -1; // Face right
   scene.add(mesh);
 
@@ -709,34 +731,42 @@ function fireBullet(scene, launcherX, launcherY, direction) {
 // ══════════════════════════════════════════════
 //  Update enemies each frame
 // ══════════════════════════════════════════════
-export function updateEnemies(elapsed, scene, playerX) {
+export function updateEnemies(elapsed, scene, playerX, dt) {
   const time = elapsed;
+  const timeScale = dt * 60; // 1.0 at 60fps
+  _moduleDt = dt; // Store for checkEnemyCollisions
 
   // Update bullet launchers
-  bulletLaunchers.forEach(launcher => {
-    launcher.fireTimer -= 0.016;
+  for (let li = 0; li < bulletLaunchers.length; li++) {
+    const launcher = bulletLaunchers[li];
+    // PERF: Skip launcher updates if very far from player
+    if (playerX !== undefined && Math.abs(launcher.x - playerX) > CULL_DISTANCE) continue;
+
+    // PERF: Timer-based cannon flash (replaces setTimeout)
+    if (launcher.flashTimer > 0) {
+      launcher.flashTimer -= dt;
+      if (launcher.flashTimer <= 0) {
+        launcher.mesh.material.color.setHex(0xffffff);
+      }
+    }
+
+    launcher.fireTimer -= dt;
     if (launcher.fireTimer <= 0) {
       launcher.fireTimer = launcher.fireInterval;
-      // Fire toward player direction (or default left)
       const dir = (playerX !== undefined && playerX > launcher.x) ? 1 : -1;
       fireBullet(scene, launcher.x, launcher.y, dir);
-      // Cannon flash effect
-      launcher.mesh.material.emissive = new THREE.Color(0xff6600);
-      launcher.mesh.material.emissiveIntensity = 1.0;
-      setTimeout(() => {
-        if (launcher.mesh.material) {
-          launcher.mesh.material.emissive = new THREE.Color(0x000000);
-          launcher.mesh.material.emissiveIntensity = 0;
-        }
-      }, 150);
+      // PERF: Timer-based flash instead of setTimeout + new Color
+      launcher.mesh.material.color.setHex(0xff6600);
+      launcher.flashTimer = 0.15;
     }
-  });
+  }
 
-  enemies.forEach(e => {
+  for (let ei = 0; ei < enemies.length; ei++) {
+    const e = enemies[ei];
     if (!e.alive) {
       // Death animation for stomped enemies
       if ((e.type === 'goomba' || e.type === 'paragoomba') && e.deathTimer > 0) {
-        e.deathTimer -= 0.016;
+        e.deathTimer -= dt;
         if (e.deathTimer <= 0) {
           scene.remove(e.mesh);
           e.mesh.geometry.dispose();
@@ -750,7 +780,7 @@ export function updateEnemies(elapsed, scene, playerX) {
       }
       // Koopa shell death (popped out of screen)
       if (e.type === 'koopa' && e.deathTimer > 0) {
-        e.deathTimer -= 0.016;
+        e.deathTimer -= dt;
         if (e.deathTimer <= 0) {
           scene.remove(e.mesh);
           e.mesh.geometry.dispose();
@@ -763,7 +793,7 @@ export function updateEnemies(elapsed, scene, playerX) {
       }
       // Bullet bill explosion
       if (e.type === 'bulletbill' && e.deathTimer > 0) {
-        e.deathTimer -= 0.016;
+        e.deathTimer -= dt;
         const t = e.deathTimer / 0.3;
         e.mesh.scale.set(1 + (1 - t) * 2, 1 + (1 - t) * 2, 1);
         e.mesh.material.opacity = t;
@@ -774,15 +804,23 @@ export function updateEnemies(elapsed, scene, playerX) {
           e.removed = true;
         }
       }
-      return;
+      continue;
     }
 
+    // PERF: Distance-based culling — skip full AI for far-away enemies
+    const enemyX = e.type === 'spike' ? e.mesh.position.x : e.x;
+    if (playerX !== undefined && Math.abs(enemyX - playerX) > CULL_DISTANCE) {
+      e.mesh.visible = false;
+      continue;
+    }
+    e.mesh.visible = true;
+
     if (e.type === 'goomba') {
-      // ── Goomba AI: patrol with gravity ──
-      e.velY += config.gravity;
+      // ── Goomba AI: patrol with gravity (DELTA-TIME) ──
+      e.velY += config.gravity * timeScale;
       if (e.velY < config.maxFallSpeed) e.velY = config.maxFallSpeed;
-      e.x += e.velX;
-      e.y += e.velY;
+      e.x += e.velX * timeScale;
+      e.y += e.velY * timeScale;
 
       let onGround = false;
       const eHalf = e.width / 2;
@@ -791,7 +829,10 @@ export function updateEnemies(elapsed, scene, playerX) {
       const eLeft = e.x - eHalf;
       const eRight = e.x + eHalf;
 
-      for (const p of platforms) {
+      // PERF: Spatial hash — only check nearby platforms instead of all
+      const nearPlats = getNearbyPlatforms(e.x, e.y, eHalf + 1, e.height / 2 + 1);
+      for (let pi = 0; pi < nearPlats.length; pi++) {
+        const p = nearPlats[pi];
         const pl = p.x - p.width / 2, pr = p.x + p.width / 2;
         const pb = p.y - p.height / 2, pt = p.y + p.height / 2;
         if (eRight > pl && eLeft < pr && eTop > pb && eBottom < pt) {
@@ -810,21 +851,24 @@ export function updateEnemies(elapsed, scene, playerX) {
       if (e.y < -10) { e.alive = false; e.removed = true; scene.remove(e.mesh); }
 
     } else if (e.type === 'spike') {
-      // ── Spike: static with pulsing glow ──
-      e.mesh.material.emissiveIntensity = 0.2 + 0.25 * Math.abs(Math.sin(time * 3 + e.x));
+      // ── Spike: static with pulsing opacity (MeshBasicMaterial has no emissive) ──
+      e.mesh.material.opacity = 0.85 + 0.15 * Math.abs(Math.sin(time * 3 + e.x));
       e.mesh.position.y = e.y + Math.sin(time * 2) * 0.04;
 
     } else if (e.type === 'koopa') {
       // ── Koopa Troopa AI ──
       if (e.isShell) {
         // Sliding shell — moves fast in one direction, bounces off walls
-        e.x += e.velX;
-        e.velY += config.gravity;
+        e.x += e.velX * timeScale;
+        e.velY += config.gravity * timeScale;
         if (e.velY < config.maxFallSpeed) e.velY = config.maxFallSpeed;
-        e.y += e.velY;
+        e.y += e.velY * timeScale;
 
         // Ground collision
-        for (const p of platforms) {
+        // PERF: Spatial hash for shell collision
+        const shellPlats = getNearbyPlatforms(e.x, e.y, e.width / 2 + 1, e.height / 2 + 1);
+        for (let pi = 0; pi < shellPlats.length; pi++) {
+          const p = shellPlats[pi];
           const pl = p.x - p.width / 2, pr = p.x + p.width / 2;
           const pb = p.y - p.height / 2, pt = p.y + p.height / 2;
           const eL = e.x - e.width / 2, eR = e.x + e.width / 2;
@@ -840,7 +884,7 @@ export function updateEnemies(elapsed, scene, playerX) {
         }
 
         // Shell timer: returns to koopa after a while
-        e.shellTimer -= 0.016;
+        e.shellTimer -= dt;
         if (e.shellTimer <= 0) {
           e.isShell = false;
           e.velX = e.velX > 0 ? -0.09 : 0.09;  // Reset to normal speed
@@ -852,19 +896,22 @@ export function updateEnemies(elapsed, scene, playerX) {
         }
 
         // Spin animation
-        e.mesh.rotation.z += e.velX * 5;
+        e.mesh.rotation.z += e.velX * 5 * timeScale;
         e.mesh.position.set(e.x, e.y, 0.12);
 
         // Remove if fell off map
         if (e.y < -10) { e.alive = false; e.removed = true; scene.remove(e.mesh); }
       } else {
         // Normal koopa patrol
-        e.velY += config.gravity;
+        e.velY += config.gravity * timeScale;
         if (e.velY < config.maxFallSpeed) e.velY = config.maxFallSpeed;
-        e.x += e.velX;
-        e.y += e.velY;
+        e.x += e.velX * timeScale;
+        e.y += e.velY * timeScale;
 
-        for (const p of platforms) {
+        // PERF: Spatial hash for koopa collision
+        const koopPlats = getNearbyPlatforms(e.x, e.y, e.width / 2 + 1, e.height / 2 + 1);
+        for (let pi = 0; pi < koopPlats.length; pi++) {
+          const p = koopPlats[pi];
           const pl = p.x - p.width / 2, pr = p.x + p.width / 2;
           const pb = p.y - p.height / 2, pt = p.y + p.height / 2;
           const eL = e.x - e.width / 2, eR = e.x + e.width / 2;
@@ -883,8 +930,8 @@ export function updateEnemies(elapsed, scene, playerX) {
 
     } else if (e.type === 'paragoomba') {
       // ── ParaGoomba AI: flying sine-wave swoop ──
-      e.flyPhase += 0.016 * e.swoopFreq;
-      e.x += e.velX;
+      e.flyPhase += dt * e.swoopFreq;
+      e.x += e.velX * timeScale;
       e.y = e.baseY + Math.sin(e.flyPhase) * e.swoopAmplitude;
 
       if (e.x <= e.patrolLeft || e.x >= e.patrolRight) e.velX *= -1;
@@ -899,11 +946,11 @@ export function updateEnemies(elapsed, scene, playerX) {
 
     } else if (e.type === 'bulletbill') {
       // ── Bullet Bill: fast straight-line flyer ──
-      e.x += e.velX;
+      e.x += e.velX * timeScale;
       e.mesh.position.set(e.x, e.y, 0.13);
 
-      // Thruster glow pulsing
-      e.mesh.material.emissiveIntensity = 0.2 + 0.3 * Math.abs(Math.sin(time * 12 + e.x));
+      // Pulse opacity to simulate thruster glow (no emissive in MeshBasicMaterial)
+      e.mesh.material.opacity = 0.85 + 0.15 * Math.abs(Math.sin(time * 12 + e.x));
 
       // Remove if too far from spawn point
       if (Math.abs(e.x - e.spawnX) > 60) {
@@ -913,7 +960,7 @@ export function updateEnemies(elapsed, scene, playerX) {
         e.mesh.material.dispose();
       }
     }
-  });
+  }
 
   // Clean up removed enemies
   for (let i = enemies.length - 1; i >= 0; i--) {
@@ -929,7 +976,7 @@ export function updateEnemies(elapsed, scene, playerX) {
 // ══════════════════════════════════════════════
 export function checkEnemyCollisions(playerX, playerY, playerVelY, scene) {
   if (invincibleTimer > 0) {
-    invincibleTimer -= 0.016;
+    invincibleTimer -= _moduleDt;
     return { hit: false, stomped: false, bounce: false };
   }
 
@@ -1061,7 +1108,8 @@ function takeDamage() {
 //  Death particles (brown poof or colored)
 // ══════════════════════════════════════════════
 function spawnDeathParticles(scene, x, y, colorStr) {
-  for (let i = 0; i < 10; i++) {
+  // PERF: Reduced death particles from 10 to 6
+  for (let i = 0; i < 6; i++) {
     const size = 0.15 + Math.random() * 0.2;
     const geo = new THREE.PlaneGeometry(size, size);
     let color;
@@ -1077,7 +1125,7 @@ function spawnDeathParticles(scene, x, y, colorStr) {
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(x, y, 0.2);
     scene.add(mesh);
-    const angle = (i / 10) * Math.PI * 2 + Math.random() * 0.5;
+    const angle = (i / 6) * Math.PI * 2 + Math.random() * 0.5;
     deathParticles.push({
       mesh, life: 0.6,
       vx: Math.cos(angle) * (0.05 + Math.random() * 0.08),
@@ -1087,12 +1135,13 @@ function spawnDeathParticles(scene, x, y, colorStr) {
 }
 
 function updateDeathParticles(scene) {
+  const timeScale = _moduleDt * 60;
   for (let i = deathParticles.length - 1; i >= 0; i--) {
     const p = deathParticles[i];
-    p.life -= 0.016;
-    p.mesh.position.x += p.vx;
-    p.mesh.position.y += p.vy;
-    p.vy -= 0.004; // gravity on particles
+    p.life -= _moduleDt;
+    p.mesh.position.x += p.vx * timeScale;
+    p.mesh.position.y += p.vy * timeScale;
+    p.vy -= 0.004 * timeScale; // gravity on particles
     p.mesh.material.opacity = Math.max(0, p.life / 0.6);
     const s = p.life / 0.6;
     p.mesh.scale.set(s, s, 1);

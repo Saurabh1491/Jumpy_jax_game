@@ -24,6 +24,10 @@ const FIRE_DURATION = 30;   // 30 seconds of fire power
 const STAR_DURATION = 10;   // 10 seconds of invincibility
 const MEGA_DURATION = 12;
 
+// DELTA-TIME: Module-level dt/timeScale for nested functions
+let _dt = 1/60;
+let _timeScale = 1;
+
 export function hasFirePower() { return hasFire && fireTimer > 0; }
 export function getStarTimer() { return starTimer; }
 export function getMegaTimer() { return megaTimer; }
@@ -97,6 +101,8 @@ function createFireFlowerTexture() {
   const tex = new THREE.CanvasTexture(c);
   tex.magFilter = THREE.NearestFilter;
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false; // PERF
+  tex.minFilter = THREE.LinearFilter; // PERF
   return tex;
 }
 
@@ -158,6 +164,8 @@ function createStarTexture() {
   const tex = new THREE.CanvasTexture(c);
   tex.magFilter = THREE.NearestFilter;
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false; // PERF
+  tex.minFilter = THREE.LinearFilter; // PERF
   return tex;
 }
 
@@ -205,6 +213,8 @@ function createHeartTexture() {
   const tex = new THREE.CanvasTexture(c);
   tex.magFilter = THREE.NearestFilter;
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false; // PERF
+  tex.minFilter = THREE.LinearFilter; // PERF
   return tex;
 }
 
@@ -257,6 +267,8 @@ function createMegaMushroomTexture() {
   const tex = new THREE.CanvasTexture(c);
   tex.magFilter = THREE.NearestFilter;
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false; // PERF
+  tex.minFilter = THREE.LinearFilter; // PERF
   return tex;
 }
 
@@ -319,10 +331,10 @@ export function spawnPowerup(scene, worldX, worldY, blockType) {
   }
 
   const geo = new THREE.PlaneGeometry(size, size);
-  const mat = new THREE.MeshStandardMaterial({
+  // PERF: MeshBasicMaterial replaces MeshStandardMaterial
+  const mat = new THREE.MeshBasicMaterial({
     map: tex, transparent: true, alphaTest: 0.2,
-    side: THREE.DoubleSide, emissive, emissiveIntensity: 0.5,
-    roughness: 0.3,
+    side: THREE.DoubleSide,
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.position.set(worldX, worldY + 0.5, 0.18);
@@ -346,29 +358,32 @@ export function spawnPowerup(scene, worldX, worldY, blockType) {
 // ══════════════════════════════════════════════
 //  Update power-ups each frame
 // ══════════════════════════════════════════════
-export function updatePowerups(elapsed, scene) {
+export function updatePowerups(elapsed, scene, dt) {
   const time = elapsed;
+  const timeScale = dt * 60;
+  _dt = dt; _timeScale = timeScale; // Store for nested functions
 
-  powerups.forEach(pu => {
-    if (!pu.alive) return;
+  // PERF: for loop instead of forEach
+  for (let pi = 0; pi < powerups.length; pi++) {
+    const pu = powerups[pi];
+    if (!pu.alive) continue;
 
     // Pop-up animation first
     if (pu.popPhase < 1) {
-      pu.popPhase += 0.03;
+      pu.popPhase += 0.03 * timeScale;
       pu.y = pu.baseY + pu.popPhase * 2.5;
       pu.mesh.position.y = pu.y;
       pu.mesh.material.opacity = Math.min(1, pu.popPhase * 2);
       const sc = Math.min(1, pu.popPhase * 1.5);
       pu.mesh.scale.set(sc, sc, 1);
-      return;
+      continue;
     }
 
-    // Bob and glow
-    pu.bobPhase += 0.04;
+    // Bob and scale pulse (replaces emissive glow)
+    pu.bobPhase += 0.04 * timeScale;
     pu.mesh.position.y = pu.y + Math.sin(pu.bobPhase) * 0.15;
-    pu.mesh.material.emissiveIntensity = 0.3 + 0.3 * Math.sin(time * 4 + pu.x);
 
-    // Gentle rotation/scale pulse
+    // Gentle scale pulse
     const pulse = 1 + Math.sin(time * 3 + pu.x) * 0.05;
     pu.mesh.scale.set(pulse, pulse, 1);
 
@@ -376,13 +391,13 @@ export function updatePowerups(elapsed, scene) {
     if (pu.type === 'star') {
       pu.mesh.rotation.z = Math.sin(time * 2) * 0.15;
     }
-  });
+  }
 
   // Update timers
-  if (fireTimer > 0) fireTimer -= 0.016;
+  if (fireTimer > 0) fireTimer -= dt;
   if (fireTimer <= 0) hasFire = false;
-  if (starTimer > 0) starTimer -= 0.016;
-  if (megaTimer > 0) megaTimer -= 0.016;
+  if (starTimer > 0) starTimer -= dt;
+  if (megaTimer > 0) megaTimer -= dt;
 
   // Update popup texts
   updatePopupTexts(scene);
@@ -480,8 +495,8 @@ function spawnPopupText(scene, x, y, text, color) {
 function updatePopupTexts(scene) {
   for (let i = popupTexts.length - 1; i >= 0; i--) {
     const pt = popupTexts[i];
-    pt.life -= 0.016;
-    pt.mesh.position.y += pt.vy;
+    pt.life -= _dt;
+    pt.mesh.position.y += pt.vy * _timeScale;
     pt.mesh.material.opacity = Math.max(0, pt.life / 2.0);
 
     if (pt.life <= 0) {
@@ -493,9 +508,9 @@ function updatePopupTexts(scene) {
   }
 }
 
-// Sparkle particles on collection
+// Sparkle particles on collection — PERF: Reduced from 12 to 6
 function spawnCollectParticles(scene, x, y, color) {
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 6; i++) {
     const size = 0.1 + Math.random() * 0.15;
     const geo = new THREE.PlaneGeometry(size, size);
     const mat = new THREE.MeshBasicMaterial({
@@ -507,7 +522,7 @@ function spawnCollectParticles(scene, x, y, color) {
     mesh.position.set(x, y, 0.25);
     scene.add(mesh);
 
-    const angle = (i / 12) * Math.PI * 2;
+    const angle = (i / 6) * Math.PI * 2;
     popupTexts.push({
       mesh,
       life: 0.5,
@@ -521,13 +536,14 @@ function spawnCollectParticles(scene, x, y, color) {
 const _origUpdate = updatePopupTexts;
 // We'll just include vx in the main loop inline
 
-export function updateAllPowerupEffects(scene) {
+export function updateAllPowerupEffects(scene, dt) {
+  const timeScale = dt * 60;
   for (let i = popupTexts.length - 1; i >= 0; i--) {
     const pt = popupTexts[i];
-    pt.life -= 0.016;
-    pt.mesh.position.y += (pt.vy || 0);
-    pt.mesh.position.x += (pt.vx || 0);
-    if (pt.vy && pt.vx) pt.vy -= 0.002; // gravity on particles
+    pt.life -= dt;
+    pt.mesh.position.y += (pt.vy || 0) * timeScale;
+    pt.mesh.position.x += (pt.vx || 0) * timeScale;
+    if (pt.vy && pt.vx) pt.vy -= 0.002 * timeScale; // gravity on particles
     pt.mesh.material.opacity = Math.max(0, Math.min(1, pt.life / 0.5));
     if (pt.vx) {
       const s = Math.max(0, pt.life / 0.5);

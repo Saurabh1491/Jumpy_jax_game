@@ -7,6 +7,17 @@ body {
   background-size: auto 100%;
   background-repeat: repeat-x;
   background-position: 0px center;
+  position: relative;
+}
+
+/* Dim overlay — softens the bright background so game elements pop */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.25);
+  z-index: 0;
+  pointer-events: none;
 }
 
 #ui-layer {
@@ -150,6 +161,17 @@ body {
   color: #ffcc00;
   text-shadow: 0 0 6px rgba(255,200,0,0.5);
   font-weight: 900;
+}
+
+.control-divider {
+  height: 1px;
+  background: rgba(255,255,255,0.15);
+  margin: 4px 0;
+}
+
+.gamepad-row {
+  font-size: 0.45rem;
+  opacity: 0.75;
 }
 
 /* ── Combo Popup Animation ── */

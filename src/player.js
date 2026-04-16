@@ -72,30 +72,241 @@ export function isSliding() { return playerState.isSliding; }
 export function getFacingRight() { return facingRight; }
 export function getSlideCombo() { return slideComboCount; }
 
+// ══════════════════════════════════════════════
+//  GAMEPAD CONTROLLER SUPPORT
+// ══════════════════════════════════════════════
+const gpState = { left: false, right: false, up: false, down: false, fire: false };
+let prevGpButtons = [];
+const GP_DEADZONE = 0.3;
+export let gamepadConnected = false;
+
+function pollGamepad() {
+  const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
+  let gp = null;
+  for (let i = 0; i < gamepads.length; i++) {
+    if (gamepads[i] && gamepads[i].connected) { gp = gamepads[i]; break; }
+  }
+
+  // Reset gamepad state each frame
+  gpState.left = false;
+  gpState.right = false;
+  gpState.up = false;
+  gpState.down = false;
+  gpState.fire = false;
+
+  if (!gp) {
+    gamepadConnected = false;
+    prevGpButtons = [];
+    return;
+  }
+  gamepadConnected = true;
+
+  const curr = Array.from(gp.buttons, b => b.pressed);
+  const prev = prevGpButtons;
+  const axes = gp.axes;
+  const stickX = axes[0] || 0;
+  const stickY = axes[1] || 0;
+
+  // ── Movement: Left stick + D-pad ──
+  // D-pad: 14=Left, 15=Right, 12=Up, 13=Down
+  gpState.left  = stickX < -GP_DEADZONE || curr[14];
+  gpState.right = stickX >  GP_DEADZONE || curr[15];
+  gpState.down  = stickY >  GP_DEADZONE || curr[13];
+
+  // ── Jump: A(0) or D-pad Up(12) ──
+  const jumpBtn  = curr[0] || curr[12];
+  const jumpPrev = (prev.length > 0) && (prev[0] || prev[12]);
+  gpState.up = jumpBtn;
+
+  if (jumpBtn && !jumpPrev) {
+    // Edge: just pressed → trigger jump
+    if (playerState.isGrounded && !playerState.isSliding && playerMesh) {
+      playerState.velY = config.jumpForce;
+      playerState.isGrounded = false;
+      spawnDustPuff(currentScene, playerMesh.position.x, playerMesh.position.y, 3, facingRight ? 1 : -1);
+    }
+  }
+  if (!jumpBtn && jumpPrev) {
+    // Edge: just released → variable jump height cut
+    if (playerState.velY > 0) {
+      playerState.velY *= config.jumpCutMultiplier;
+    }
+  }
+
+  // ── Fire: B(1), Y(3), or RB(5) ──
+  const fireBtn  = curr[1] || curr[3] || curr[5];
+  const firePrev = (prev.length > 0) && (prev[1] || prev[3] || prev[5]);
+  gpState.fire = fireBtn;
+
+  if (fireBtn && !firePrev) {
+    if (hasFirePower() && playerMesh) {
+      shootFireball(currentScene, playerMesh.position.x, playerMesh.position.y);
+    }
+  }
+
+  // ── Slide/Dash: X(2), LB(4), or D-pad Down(13) ──
+  const slideBtn  = curr[2] || curr[4] || curr[13];
+  const slidePrev = (prev.length > 0) && (prev[2] || prev[4] || prev[13]);
+
+  if (slideBtn && !slidePrev) {
+    if (playerState.isGrounded && slideCooldown <= 0 && !playerState.isSliding) {
+      startSlide();
+    }
+  }
+
+  // Save current state for next frame edge detection
+  prevGpButtons = curr;
+}
+
+// ══════════════════════════════════════════════════════════
+//  PNG Sprite Loader — checkered BG strip + auto-crop
+// ══════════════════════════════════════════════════════════
+const CHAR_WIDTH    = config.playerSize * 1.15;
+const CHAR_HEIGHT   = config.playerSize * 1.5;
+const CHAR_OFFSET_Y = (CHAR_HEIGHT - config.playerSize) / 2;
+
+/**
+ * Loads a PNG character sprite, strips the baked-in checkered
+ * "transparency" pattern, erodes JPEG-like noise, isolates
+ * the main character via flood-fill, auto-crops, and returns
+ * a clean THREE.CanvasTexture with real alpha transparency.
+ */
+function loadPngSprite(url) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const W = img.width, H = img.height;
+      const c = document.createElement('canvas');
+      c.width = W; c.height = H;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      const id = ctx.getImageData(0, 0, W, H);
+      const px = id.data;
+
+      // ── Pass 1: Kill checkered pseudo-transparency background ──
+      // The PNG has a baked-in gray checkered pattern that looks like
+      // a transparency grid but is actually opaque gray pixels.
+      // Checkered pixels are neutral-gray (very low RGB variance)
+      // at mid-brightness. Character colors have high saturation/contrast.
+      for (let i = 0; i < px.length; i += 4) {
+        const r = px[i], g = px[i + 1], b = px[i + 2], a = px[i + 3];
+        if (a < 10) continue; // already transparent
+        const range = Math.max(r, g, b) - Math.min(r, g, b);
+        const avg = (r + g + b) / 3;
+        // Gray pixels with low color variance at mid-brightness → background
+        if (range < 35 && avg > 70 && avg < 230) {
+          px[i + 3] = 0;
+        }
+      }
+
+      // ── Pass 2: Erode isolated artifact pixels (stray noise) ──
+      const snap = new Uint8Array(W * H);
+      for (let i = 0; i < snap.length; i++) snap[i] = px[i * 4 + 3];
+      for (let y = 1; y < H - 1; y++)
+        for (let x = 1; x < W - 1; x++) {
+          const idx = y * W + x;
+          if (!snap[idx]) continue;
+          let transparentNeighbors = 0;
+          for (let dy = -1; dy <= 1; dy++)
+            for (let dx = -1; dx <= 1; dx++)
+              if ((dx || dy) && !snap[(y + dy) * W + (x + dx)]) transparentNeighbors++;
+          if (transparentNeighbors >= 6) px[idx * 4 + 3] = 0;
+        }
+
+      // ── Pass 3: Keep only the main character (flood fill from center) ──
+      // Strips any watermark / sparkle artifacts in image corners.
+      const midX = W >> 1, midY = H >> 1;
+      let seed = -1;
+      for (let r = 0; r < Math.max(W, H) && seed < 0; r++)
+        for (let dy = -r; dy <= r && seed < 0; dy++)
+          for (let dx = -r; dx <= r && seed < 0; dx++) {
+            if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+            const sx = midX + dx, sy = midY + dy;
+            if (sx >= 0 && sx < W && sy >= 0 && sy < H &&
+                px[(sy * W + sx) * 4 + 3] > 10) seed = sy * W + sx;
+          }
+
+      if (seed >= 0) {
+        const keep = new Uint8Array(W * H);
+        const q = [seed]; keep[seed] = 1;
+        let head = 0;
+        while (head < q.length) {
+          const p = q[head++];
+          const py = (p / W) | 0, fx = p % W;
+          for (let dy = -1; dy <= 1; dy++)
+            for (let dx = -1; dx <= 1; dx++) {
+              if (!dx && !dy) continue;
+              const nx = fx + dx, ny = py + dy;
+              if (nx >= 0 && nx < W && ny >= 0 && ny < H) {
+                const ni = ny * W + nx;
+                if (!keep[ni] && px[ni * 4 + 3] > 10) {
+                  keep[ni] = 1; q.push(ni);
+                }
+              }
+            }
+        }
+        for (let i = 0; i < W * H; i++)
+          if (px[i * 4 + 3] > 0 && !keep[i]) px[i * 4 + 3] = 0;
+      }
+
+      ctx.putImageData(id, 0, 0);
+
+      // ── Auto-crop to tight character bounding box ──
+      const fd = ctx.getImageData(0, 0, W, H).data;
+      let x0 = W, x1 = 0, y0 = H, y1 = 0;
+      for (let y = 0; y < H; y++)
+        for (let x = 0; x < W; x++)
+          if (fd[(y * W + x) * 4 + 3] > 10) {
+            if (x < x0) x0 = x; if (x > x1) x1 = x;
+            if (y < y0) y0 = y; if (y > y1) y1 = y;
+          }
+      const pad = 2;
+      x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad);
+      x1 = Math.min(W - 1, x1 + pad); y1 = Math.min(H - 1, y1 + pad);
+      const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
+
+      const out = document.createElement('canvas');
+      out.width = cw; out.height = ch;
+      out.getContext('2d').drawImage(c, x0, y0, cw, ch, 0, 0, cw, ch);
+
+      const tex = new THREE.CanvasTexture(out);
+      tex.magFilter = THREE.LinearFilter;
+      tex.minFilter = THREE.LinearFilter;
+      tex.colorSpace = THREE.SRGBColorSpace;
+      resolve(tex);
+    };
+    img.src = url;
+  });
+}
+
 export function setupPlayer(scene) {
   currentScene = scene;
-  const textureLoader = new THREE.TextureLoader();
-  marioLeftTex = textureLoader.load('assets/images/characters/mario_left.png');
-  marioRightTex = textureLoader.load('assets/images/characters/mario_right.png');
-  
-  marioLeftTex.magFilter = THREE.NearestFilter;
-  marioLeftTex.minFilter = THREE.NearestFilter;
-  marioLeftTex.colorSpace = THREE.SRGBColorSpace;
-  
-  marioRightTex.magFilter = THREE.NearestFilter;
-  marioRightTex.minFilter = THREE.NearestFilter;
-  marioRightTex.colorSpace = THREE.SRGBColorSpace;
+  // Load PNG Mario sprites — processed to strip checkered BG
+  loadPngSprite('assets/images/characters/mario_right.png').then(tex => {
+    marioRightTex = tex;
+    if (playerMesh) {
+      playerMesh.material.map = tex;
+      playerMesh.material.needsUpdate = true;
+      playerMesh.visible = true;
+    }
+  });
+  loadPngSprite('assets/images/characters/mario_left.png').then(tex => {
+    marioLeftTex = tex;
+  });
 
-  const playerGeo = new THREE.PlaneGeometry(config.playerSize * 1.2, config.playerSize * 1.2);
+  // Character-proportioned geometry with feet aligned to collision bottom
+  const playerGeo = new THREE.PlaneGeometry(CHAR_WIDTH, CHAR_HEIGHT);
+  playerGeo.translate(0, CHAR_OFFSET_Y, 0);
   // PERF: MeshBasicMaterial eliminates PBR shader cost
   const playerMat = new THREE.MeshBasicMaterial({ 
-    map: marioRightTex,
     transparent: true,
     alphaTest: 0.5,
-    side: THREE.DoubleSide
+    side: THREE.DoubleSide,
+    depthWrite: false,
   });
   playerMesh = new THREE.Mesh(playerGeo, playerMat);
-  playerMesh.position.set(4, 4, 0.1); 
+  playerMesh.position.set(4, 4, 0.1);
+  playerMesh.visible = false; // Hidden until first texture loads
   playerMesh.castShadow = false; // PERF: shadows disabled globally
   scene.add(playerMesh);
 
@@ -233,6 +444,9 @@ function startSlide() {
 export function updatePlayer(dt) {
   if (!playerMesh) return;
 
+  // ── Poll gamepad controller each frame ──
+  pollGamepad();
+
   // DELTA-TIME: timeScale = 1.0 at 60fps, 2.0 at 30fps, etc.
   const timeScale = dt * 60;
   // PERF: Cache Date.now() — avoids 6+ calls per frame
@@ -284,7 +498,7 @@ export function updatePlayer(dt) {
       const squashY = SLIDE_SQUASH_Y + (1 - SLIDE_SQUASH_Y) * (1 - easeT) * 0.3;
       const stretchX = SLIDE_STRETCH_X - (SLIDE_STRETCH_X - 1) * (1 - easeT) * 0.5;
       playerMesh.scale.set(
-        (facingRight ? 1 : -1) * stretchX,
+        stretchX,
         squashY,
         1
       );
@@ -331,14 +545,14 @@ export function updatePlayer(dt) {
     // DELTA-TIME: Friction decay must use pow for frame-independence
     const friction = playerState.isGrounded ? Math.pow(0.72, timeScale) : Math.pow(0.88, timeScale);
 
-    if (keys.left) {
+    if (keys.left || gpState.left) {
       playerState.velX = -speed;
-      playerMesh.material.map = marioLeftTex;
+      if (marioLeftTex) playerMesh.material.map = marioLeftTex;
       facingRight = false;
       setFacingRight(false);
-    } else if (keys.right) {
+    } else if (keys.right || gpState.right) {
       playerState.velX = speed;
-      playerMesh.material.map = marioRightTex;
+      if (marioRightTex) playerMesh.material.map = marioRightTex;
       facingRight = true;
       setFacingRight(true);
     } else {
@@ -422,7 +636,7 @@ export function updatePlayer(dt) {
   }
 
   // ── Slide ready indicator fade-out ──
-  if (slideReadyMesh && slideReadyMesh.material.opacity > 0 && !(playerState.isGrounded && slideCooldown <= 0 && !playerState.isSliding && keys.down)) {
+  if (slideReadyMesh && slideReadyMesh.material.opacity > 0 && !(playerState.isGrounded && slideCooldown <= 0 && !playerState.isSliding && (keys.down || gpState.down))) {
     slideReadyMesh.material.opacity *= Math.pow(0.9, timeScale); // Fade out
   }
 
@@ -436,7 +650,7 @@ export function updatePlayer(dt) {
     slideReadyMesh.position.y = playerMesh.position.y - config.playerSize * 0.75;
     slideReadyMesh.position.z = 0.12;
 
-    if (playerState.isGrounded && slideCooldown <= 0 && !playerState.isSliding && keys.down) {
+    if (playerState.isGrounded && slideCooldown <= 0 && !playerState.isSliding && (keys.down || gpState.down)) {
       slideReadyMesh.material.opacity = 0.5 + Math.sin(now * 0.01) * 0.3;
       slideReadyMesh.scale.y = 0.8 + Math.sin(now * 0.012) * 0.2;
     } else {

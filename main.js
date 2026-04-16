@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { buildLevel, animateMysteryBlocks, getScore } from './src/level.js';
-import { setupPlayer, updatePlayer, isSliding, getFacingRight, getSlideCombo, slideScreenShake } from './src/player.js';
+import { setupPlayer, updatePlayer, isSliding, getFacingRight, getSlideCombo, slideScreenShake, gamepadConnected } from './src/player.js';
 import { animateCoins, checkCoinCollection, getCoinScore, getCoinCount } from './src/coin.js';
 import { updateEnemies, checkEnemyCollisions, getLives, getInvincibleTimer, enemies, addLife, killEnemyByFireball, setStarInvincible } from './src/enemy.js';
 import { updatePowerups, checkPowerupCollection, hasFirePower, getStarTimer, getMegaTimer, updateAllPowerupEffects } from './src/powerup.js';
@@ -112,6 +112,17 @@ function animate() {
   requestAnimationFrame(animate);
 
   if (gameOver || victory) {
+    // Gamepad: Start button (9) or A button (0) restarts the game
+    if (gamepadConnected) {
+      const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
+      for (let i = 0; i < gamepads.length; i++) {
+        const gp = gamepads[i];
+        if (gp && gp.connected && (gp.buttons[9]?.pressed || gp.buttons[0]?.pressed)) {
+          location.reload();
+          return;
+        }
+      }
+    }
     renderer.render(scene, camera);
     return;
   }

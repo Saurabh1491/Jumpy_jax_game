@@ -2,11 +2,15 @@ import * as THREE from 'three';
 
 const textureLoader = new THREE.TextureLoader();
 
-// PERF: Helper to configure textures optimally for orthographic camera
+// Helper to configure textures with proper filtering to prevent shimmer
 function loadOptimized(path) {
   const tex = textureLoader.load(path);
-  tex.generateMipmaps = false;      // PERF: Ortho camera = constant zoom, mipmaps waste VRAM
-  tex.minFilter = THREE.LinearFilter; // PERF: No trilinear needed without mipmaps
+  // Mipmaps + trilinear filtering eliminates shimmer on repeating textures
+  // during sub-pixel camera movement. VRAM cost is negligible for small textures.
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter; // trilinear — smooth at all distances
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = 4; // sharper at oblique viewing angles
   return tex;
 }
 
@@ -30,6 +34,3 @@ export const mysteryGoldTexture = loadOptimized('./assets/images/mysteryGold.png
 export const mysteryNeonTexture = loadOptimized('./assets/images/mysteryNeon.png');
 export const mysteryRuneTexture = loadOptimized('./assets/images/mysteryRune.png');
 
-mysteryGoldTexture.magFilter = THREE.NearestFilter;
-mysteryNeonTexture.magFilter = THREE.NearestFilter;
-mysteryRuneTexture.magFilter = THREE.NearestFilter;
